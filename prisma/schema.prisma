@@ -1,0 +1,274 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Auth & User
+model User {
+  id            String    @id @default(cuid())
+  name          String?
+  email         String    @unique
+  emailVerified DateTime?
+  image         String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+
+  accounts      Account[]
+  sessions      Session[]
+  linearAccount LinearAccount?
+  goals         Goal[]
+  reports       Report[]
+  timeEntries   TimeEntry[]
+  reminderEvents GoalReminderEvent[]
+  savedViews    SavedView[]
+}
+
+model Account {
+  id                String  @id @default(cuid())
+  userId            String
+  type              String
+  provider          String
+  providerAccountId String
+  refresh_token     String?
+  access_token      String?
+  expires_at        Int?
+  token_type        String?
+  scope             String?
+  id_token          String?
+  session_state     String?
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([provider, providerAccountId])
+}
+
+model Session {
+  id           String   @id @default(cuid())
+  sessionToken String   @unique
+  userId       String
+  expires      DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model VerificationToken {
+  identifier String
+  token      String   @unique
+  expires    DateTime
+
+  @@unique([identifier, token])
+}
+
+// Linear Integration
+model LinearAccount {
+  id               String    @id @default(cuid())
+  userId           String    @unique
+  linearUserId     String
+  accessToken      String
+  refreshToken     String?
+  tokenExpiresAt   DateTime?
+  organizationId   String?
+  organizationName String?
+  lastSyncAt       DateTime?
+  syncStatus       String    @default("idle") // idle | syncing | error
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+
+  user          User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projects      LinearProject[]
+  issues        LinearIssue[]
+  webhookEvents WebhookEvent[]
+}
+
+model LinearProject {
+  id              String    @id @default(cuid())
+  linearId        String    @unique
+  linearAccountId String
+  name            String
+  description     String?
+  state           String? // planned | started | paused | completed | canceled
+  startDate       DateTime?
+  targetDate      DateTime?
+  progress        Float     @default(0)
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  linearAccount LinearAccount        @relation(fields: [linearAccountId], references: [id], onDelete: Cascade)
+  issues        LinearIssue[]
+  goalMappings  GoalProjectMapping[]
+  timeEntries   TimeEntry[]
+}
+
+model LinearIssue {
+  id              String    @id @default(cuid())
+  linearId        String    @unique
+  linearAccountId String
+  projectId       String?
+  title           String
+  description     String?
+  state           String // e.g. "Todo", "In Progress", "Done"
+  priority        Int?
+  estimate        Float?
+  assigneeId      String?
+  labels          Json? // string[]
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  completedAt     DateTime?
+
+  linearAccount    LinearAccount     @relation(fields: [linearAccountId], references: [id], onDelete: Cascade)
+  project          LinearProject?    @relation(fields: [projectId], references: [id])
+  stateTransitions StateTransition[]
+  timeEntries      TimeEntry[]
+}
+
+model StateTransition {
+  id        String   @id @default(cuid())
+  issueId   String
+  fromState String?
+  toState   String
+  timestamp DateTime
+  createdAt DateTime @default(now())
+
+  issue LinearIssue @relation(fields: [issueId], references: [id], onDelete: Cascade)
+
+  @@index([issueId, timestamp])
+}
+
+model WebhookEvent {
+  id              String    @id @default(cuid())
+  linearAccountId String
+  action          String // create | update | remove
+  type            String // Issue | Project | etc.
+  linearId        String // ID of the affected entity
+  payload         Json
+  processed       Boolean   @default(false)
+  processedAt     DateTime?
+  error           String?
+  createdAt       DateTime  @default(now())
+
+  linearAccount LinearAccount @relation(fields: [linearAccountId], references: [id], onDelete: Cascade)
+
+  @@index([processed, createdAt])
+}
+
+// Goal System
+model Goal {
+  id          String   @id @default(cuid())
+  userId      String
+  title       String
+  description String?
+  category    String? // e.g. "career", "health", "learning", "finance"
+  year        Int
+  status      String   @default("active") // active | completed | archived
+  progress    Float    @default(0) // 0-100
+  dueDate     DateTime?
+  reminderPolicy Json?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user            User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  projectMappings GoalProjectMapping[]
+  timeEntries     TimeEntry[]
+  reminderEvents  GoalReminderEvent[]
+
+  @@index([userId, year])
+}
+
+model GoalProjectMapping {
+  id        String @id @default(cuid())
+  goalId    String
+  projectId String
+  weight    Float  @default(1.0)
+
+  goal    Goal          @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  project LinearProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([goalId, projectId])
+}
+
+// Time Tracking
+model TimeEntry {
+  id        String    @id @default(cuid())
+  userId    String
+  issueId   String?
+  projectId String?
+  goalId    String?
+  title     String?
+  notes     String?
+  startTime DateTime
+  endTime   DateTime?
+  duration  Int? // in seconds, computed
+  state     String? // the working state (e.g. "In Progress")
+  source    String    @default("auto") // auto | manual
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  user    User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  issue   LinearIssue?   @relation(fields: [issueId], references: [id], onDelete: Cascade)
+  project LinearProject? @relation(fields: [projectId], references: [id])
+  goal    Goal?          @relation(fields: [goalId], references: [id])
+
+  @@index([userId, startTime])
+  @@index([issueId, startTime])
+  @@index([projectId, startTime])
+  @@index([goalId, startTime])
+}
+
+model GoalReminderEvent {
+  id           String   @id @default(cuid())
+  goalId       String
+  userId       String
+  scheduledFor DateTime
+  status       String   @default("pending") // pending | sent | dismissed | snoozed
+  snoozeUntil  DateTime?
+  sentAt       DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  goal Goal @relation(fields: [goalId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@unique([goalId, scheduledFor])
+}
+
+model SavedView {
+  id        String   @id @default(cuid())
+  userId    String
+  name      String
+  viewType  String // "time"
+  filters   Json
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, viewType])
+  @@unique([userId, viewType, name])
+}
+
+// AI Reports
+model Report {
+  id          String   @id @default(cuid())
+  userId      String
+  type        String // weekly | monthly
+  periodStart DateTime
+  periodEnd   DateTime
+  title       String
+  content     Json // structured AI output
+  summary     String?
+  status      String   @default("generating") // generating | completed | failed
+  model       String?
+  userNotes   String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, periodStart])
+}
